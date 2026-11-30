@@ -56,4 +56,8 @@ taraması GitHub Actions içinde kalır.
 
 Repository **Settings → Secrets and variables → Actions** bölümüne `SCRAPEDO_TOKEN`, `SENDER_EMAIL`, `SENDER_PASSWORD`, `RECEIVER_EMAILS` ve Telegram için `TG_TOKEN`, `TG_ALLOWED_CHAT_ID` eklenmelidir.
 
-İş akışı [Personel Rehber Kontrolü](https://github.com/erdalyaslica/mau-personel-takip/actions/workflows/personel-rehber-kontrol.yml) üzerinden `Run workflow` ile elle denenebilir. `send_test_email` açık olursa yalnızca test e-postası gönderilir ve rehber taranmaz. Otomatik rehber kontrolü hafta içi Türkiye saatiyle 09:10 ve 18:10'da çalışır.
+İş akışı [Personel Rehber Kontrolü](https://github.com/erdalyaslica/mau-personel-takip/actions/workflows/personel-rehber-kontrol.yml) üzerinden `Run workflow` ile elle denenebilir. `send_test_email` açık olursa yalnızca test e-postası gönderilir ve rehber taranmaz. Otomatik rehber kontrolü hafta içi Türkiye saatiyle 09:10'da, Pazartesi–Perşembe 18:10'da ve Cuma 18:00'de çalışır.
+
+## Cuma haftalık raporu
+
+Cuma 18:00 çalışması rehberi tarar ve ardından son 7 günün haftalık raporunu e-posta ve Telegram ile gönderir. Hafta boyunca değişiklik olmadıysa rapor “Bu hafta değişiklik yok” der; değişiklik olduysa katılan ve ayrılan kişiler tarihleriyle listelenir. Tespit edilen değişiklikler `haftalik_degisiklikler.csv` dosyasında tutulur (90 günden eski kayıtlar silinir). Cuma taraması başarısız olursa rapor yine gönderilir ve uyarı içerir. Raporu elle denemek için Run workflow bölümünde `weekly_report` seçeneğini açın; bu seçenek de rehberi tarar.

@@ -21,6 +21,7 @@ def main():
         added, removed = mau_rehber.compare(before, after)
         mau_rehber.write_result("personel", status="success", summary="Değişiklik yok." if not (added or removed) else f"{len(added)} yeni katılan, {len(removed)} ayrılan.", total=len(after), added=[mau_rehber.person_summary(p) for p in added], removed=[mau_rehber.person_summary(p) for p in removed])
         mau_rehber.save_state(after)
+        mau_rehber.record_changes(added, removed)
 
         if added or removed:
             try:

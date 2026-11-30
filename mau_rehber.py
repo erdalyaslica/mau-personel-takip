@@ -7,9 +7,10 @@ import os
 import smtplib
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from email.mime.text import MIMEText
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -17,6 +18,18 @@ API_URL = "https://rehber.maltepe.edu.tr/rehber/Home/GetPerson"
 STATE_FILE = Path(os.getenv("STATE_FILE", "rehber_durumu.csv"))
 VOWELS = ("a", "e", "i", "u", "ı", "ü")
 MIN_PERSONNEL = int(os.getenv("MIN_PERSONNEL", "50"))
+CHANGE_LOG_FILE = Path(os.getenv("CHANGE_LOG_FILE", "haftalik_degisiklikler.csv"))
+CHANGE_LOG_FIELDS = ("Tarih", "Durum", "Unvan", "Ad", "Soyad", "Birim", "Görev", "E-posta")
+CHANGE_LOG_KEEP_DAYS = 90
+LOCAL_TZ = ZoneInfo("Europe/Istanbul")
+
+
+def local_now():
+    return datetime.now(LOCAL_TZ)
+
+
+def weekly_mode():
+    return os.getenv("WEEKLY_REPORT", "").strip().lower() == "true"
 
 
 def setup_logging():
@@ -124,6 +137,46 @@ def save_state(rows):
     temp.replace(STATE_FILE)
 
 
+def load_change_log():
+    if not CHANGE_LOG_FILE.exists():
+        return []
+    rows = []
+    with CHANGE_LOG_FILE.open(encoding="utf-8-sig", newline="") as handle:
+        for row in csv.DictReader(handle):
+            try:
+                row["_when"] = datetime.fromisoformat(row["Tarih"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            rows.append(row)
+    return rows
+
+
+def record_changes(added, removed):
+    """Tespit edilen değişiklikleri haftalık rapor için günlüğe ekler; eski kayıtları budar."""
+    if panel_only() or not (added or removed):
+        return
+    now = local_now()
+    cutoff = now - timedelta(days=CHANGE_LOG_KEEP_DAYS)
+    rows = [r for r in load_change_log() if r["_when"] >= cutoff]
+    stamp = now.isoformat(timespec="seconds")
+    for status, people in (("Yeni", added), ("Ayrılan", removed)):
+        for p in people:
+            rows.append({"Tarih": stamp, "Durum": status, **{k: p.get(k, "") for k in CHANGE_LOG_FIELDS[2:]}})
+    temp = CHANGE_LOG_FILE.with_suffix(".tmp")
+    with temp.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=CHANGE_LOG_FIELDS, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+    temp.replace(CHANGE_LOG_FILE)
+
+
+def weekly_changes(days=7):
+    cutoff = local_now() - timedelta(days=days)
+    rows = [r for r in load_change_log() if r["_when"] >= cutoff]
+    rows.sort(key=lambda r: r["_when"])
+    return [r for r in rows if r["Durum"] == "Yeni"], [r for r in rows if r["Durum"] == "Ayrılan"]
+
+
 def compare(old, new):
     old_map = {person_key(p): p for p in old}
     new_map = {person_key(p): p for p in new}
@@ -183,6 +236,93 @@ def report_html(added, removed, total):
         ),
         content,
     )
+
+
+def weekly_report_html(added, removed, total, warning=""):
+    now = local_now()
+    start = now - timedelta(days=7)
+    period = f"{start.strftime('%d.%m.%Y')} – {now.strftime('%d.%m.%Y')}"
+
+    def table(title, color, tint, rows):
+        if not rows:
+            return ""
+        body = "".join(
+            f"""<tr>
+            <td style="padding:15px 12px;border-bottom:1px solid #e8e8ed;font-size:13px;line-height:19px;color:#515154;white-space:nowrap;">{r['_when'].astimezone(LOCAL_TZ).strftime('%d.%m.%Y')}</td>
+            <td style="padding:15px 12px;border-bottom:1px solid #e8e8ed;font-size:14px;line-height:20px;font-weight:600;color:#1d1d1f;">{html.escape((r['Ad']+' '+r['Soyad']).strip())}</td>
+            <td style="padding:15px 12px;border-bottom:1px solid #e8e8ed;font-size:13px;line-height:19px;color:#515154;">{html.escape(r['Birim'])}</td>
+            <td style="padding:15px 12px;border-bottom:1px solid #e8e8ed;font-size:13px;line-height:19px;color:#515154;">{html.escape(r['Görev'])}</td>
+            </tr>"""
+            for r in rows
+        )
+        return f"""<div style="margin-top:28px;">
+        <div style="display:inline-block;padding:7px 12px;border-radius:999px;background:{tint};color:{color};font-size:13px;font-weight:700;">{title} · {len(rows)}</div>
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-top:12px;border:1px solid #e8e8ed;border-radius:16px;border-collapse:separate;border-spacing:0;overflow:hidden;">
+        <tr style="background:#f5f5f7;"><th style="padding:12px;text-align:left;font-size:11px;letter-spacing:.5px;color:#6e6e73;">TARİH</th><th style="padding:12px;text-align:left;font-size:11px;letter-spacing:.5px;color:#6e6e73;">AD SOYAD</th><th style="padding:12px;text-align:left;font-size:11px;letter-spacing:.5px;color:#6e6e73;">BİRİM</th><th style="padding:12px;text-align:left;font-size:11px;letter-spacing:.5px;color:#6e6e73;">GÖREV</th></tr>
+        {body}</table></div>"""
+
+    total_text = str(total) if total is not None else "—"
+    summary = f"""<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:8px 0 4px;">
+    <tr>
+      <td width="33%" style="padding:16px 8px 16px 0;"><div style="padding:18px;border-radius:16px;background:#f5f5f7;"><div style="font-size:28px;font-weight:700;">{total_text}</div><div style="font-size:12px;color:#6e6e73;">Toplam personel</div></div></td>
+      <td width="33%" style="padding:16px 4px;"><div style="padding:18px;border-radius:16px;background:#edfaf1;"><div style="font-size:28px;font-weight:700;color:#188038;">+{len(added)}</div><div style="font-size:12px;color:#52755d;">Bu hafta katılan</div></div></td>
+      <td width="33%" style="padding:16px 0 16px 8px;"><div style="padding:18px;border-radius:16px;background:#fff1f0;"><div style="font-size:28px;font-weight:700;color:#d93025;">−{len(removed)}</div><div style="font-size:12px;color:#8f5a56;">Bu hafta ayrılan</div></div></td>
+    </tr></table>"""
+    notice = ""
+    if warning:
+        notice = f"""<div style="margin-top:20px;padding:16px 18px;border-radius:14px;background:#fff8e1;color:#8a6d00;font-size:13px;line-height:20px;">⚠️ {html.escape(warning)}</div>"""
+    if added or removed:
+        content = summary + notice + table("Bu hafta katılanlar", "#188038", "#eaf7ee", added) + table("Bu hafta ayrılanlar", "#d93025", "#fff0ef", removed)
+        title, subtitle = "Bu hafta rehberde değişiklik oldu.", f"{period} dönemindeki personel giriş ve çıkışları."
+    else:
+        content = summary + notice + """<div style="margin-top:28px;padding:22px;border-radius:18px;background:#f5f5f7;font-size:15px;line-height:22px;color:#1d1d1f;">Bu hafta personel listesinde değişiklik yok.</div>"""
+        title, subtitle = "Bu hafta değişiklik yok.", f"{period} döneminde personel listesinde giriş veya çıkış tespit edilmedi."
+    return email_shell("Haftalık Personel Raporu", title, subtitle, content, "#5e5ce6")
+
+
+def weekly_telegram_report(added, removed, total, warning=""):
+    now = local_now()
+    start = now - timedelta(days=7)
+    lines = [
+        "🗓️ Maltepe Rehber Haftalık Raporu",
+        f"📅 {start.strftime('%d.%m.%Y')} – {now.strftime('%d.%m.%Y')}",
+        "",
+    ]
+    if warning:
+        lines.extend([f"⚠️ {warning}", ""])
+    if not added and not removed:
+        lines.append("ℹ️ Bu hafta personel listesinde değişiklik yok.")
+    else:
+        lines.append(f"🟢 Katılan: {len(added)}  |  🔴 Ayrılan: {len(removed)}")
+    if total is not None:
+        lines.append(f"👥 Toplam: {total}")
+    for title, rows in (("🟢 BU HAFTA KATILANLAR", added), ("🔴 BU HAFTA AYRILANLAR", removed)):
+        if not rows:
+            continue
+        lines.extend(["", f"{title} ({len(rows)})"])
+        for r in rows:
+            name = (r["Ad"] + " " + r["Soyad"]).strip() or "İsim belirtilmemiş"
+            department = r["Birim"] or "Birim belirtilmemiş"
+            lines.extend([f"• {name} ({r['_when'].astimezone(LOCAL_TZ).strftime('%d.%m')})", f"  └ {department}"])
+    return "\n".join(lines)
+
+
+def send_weekly_report(total, warning=""):
+    added, removed = weekly_changes()
+    subject = (
+        "Maltepe Rehber Haftalık Raporu: Bu hafta değişiklik yok"
+        if not (added or removed)
+        else f"Maltepe Rehber Haftalık Raporu: {len(added)} katılan, {len(removed)} ayrılan"
+    )
+    try:
+        send_email(subject, weekly_report_html(added, removed, total, warning))
+    except Exception:
+        logging.exception("Haftalık rapor e-postası başarısız")
+    try:
+        send_telegram(weekly_telegram_report(added, removed, total, warning))
+    except Exception:
+        logging.exception("Haftalık rapor Telegram bildirimi başarısız")
+    logging.info("Haftalık rapor gönderildi: %d katılan, %d ayrılan.", len(added), len(removed))
 
 
 def send_email(subject, body):
@@ -295,9 +435,13 @@ def main():
             initial=initial,
         )
         save_state(current)
+        record_changes(added, removed)
 
+        if weekly_mode():
+            # Cuma akşamı raporu bugünkü değişiklikleri de içerdiğinden ayrı uyarı gönderilmez.
+            send_weekly_report(len(current))
         # Bildirim yalnızca rehberde gerçek bir değişiklik tespit edilirse gönderilir.
-        if added or removed:
+        elif added or removed:
             try:
                 send_email("Maltepe Rehber Değişiklik Raporu", report_html(added, removed, len(current)))
             except Exception:
@@ -314,6 +458,8 @@ def main():
     except Exception as exc:
         write_result("personel", status="error", summary="Kontrol tamamlanamadı. Son başarılı sonuç için panel geçmişine bakın.")
         logging.exception("Çalışma başarısız: %s", exc)
+        if weekly_mode():
+            send_weekly_report(None, "Bugünkü son tarama tamamlanamadı; rapor bu haftaki önceki kontrollere dayanıyor.")
         try:
             send_telegram("Maltepe Rehber botu hata verdi: " + str(exc))
         except Exception:

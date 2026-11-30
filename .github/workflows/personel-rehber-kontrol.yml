@@ -12,6 +12,11 @@ on:
         required: false
         type: boolean
         default: false
+      weekly_report:
+        description: "Rehberi tara ve haftalık raporu gönder (Cuma 18:00 raporunu dener)"
+        required: false
+        type: boolean
+        default: false
       webhook_control:
         description: "Telegram webhook üzerinden istenen rehber kontrolü"
         required: false
@@ -19,7 +24,8 @@ on:
         default: false
   schedule:
     - cron: "10 6 * * 1-5" # Hafta içi 09:10 İstanbul saati (UTC+3)
-    - cron: "10 15 * * 1-5" # Hafta içi 18:10 İstanbul saati (UTC+3)
+    - cron: "10 15 * * 1-4" # Pazartesi–Perşembe 18:10 İstanbul saati (UTC+3)
+    - cron: "0 15 * * 5" # Cuma 18:00 İstanbul saati: tarama + haftalık rapor
 concurrency:
   group: personel-rehber
   cancel-in-progress: false
@@ -67,14 +73,18 @@ jobs:
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_ALLOWED_CHAT_ID: ${{ secrets.TG_ALLOWED_CHAT_ID }}
           SEND_TEST_EMAIL: ${{ inputs.send_test_email || 'false' }}
+          WEEKLY_REPORT: ${{ github.event.schedule == '0 15 * * 5' || inputs.weekly_report || false }}
         run: python mau_rehber.py
       - name: Güncel listeyi ve Telegram durumunu kaydet
         if: success()
         run: |
-          if [[ -n "$(git status --porcelain -- rehber_durumu.csv telegram_offset.txt)" ]]; then
+          if [[ -n "$(git status --porcelain -- rehber_durumu.csv telegram_offset.txt haftalik_degisiklikler.csv)" ]]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add rehber_durumu.csv
+            if [[ -f haftalik_degisiklikler.csv ]]; then
+              git add haftalik_degisiklikler.csv
+            fi
             if [[ -f telegram_offset.txt ]]; then
               git add telegram_offset.txt
             fi
